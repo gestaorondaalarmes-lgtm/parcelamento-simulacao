@@ -29,6 +29,16 @@ A partir do valor total, número de parcelas, competência e vencimento inicial,
 - **Período** — calculado automaticamente a partir da Competência (1º ao último dia do mês, ex.: `Periodo: 01/12/2026 a 31/12/2026`). Clique no texto para copiar.
 - **Botão Gerar** — dispara a geração da tabela.
 
+## Importar Excel
+
+Além do preenchimento manual, o botão **Importar Excel** (em Fatura / Duplicatas) lê a planilha padrão de parcelas (`.xlsx`) e já gera a tabela. O arquivo é lido no próprio navegador; nada é enviado para fora.
+
+- Colunas usadas, localizadas pelo nome: **Parcela**, **Vencimento**, **Valor Original** (obrigatórias) e **Competência**. As demais são ignoradas.
+- Cada parcela mantém o **valor e o vencimento exatos da planilha**; não há nova divisão nem recálculo de datas, mesmo ao clicar em **Gerar** de novo.
+- A última linha, sem vencimento, é tratada como total: não vira parcela e serve para conferir a soma.
+- Linha com valor ou data inválida bloqueia a importação e é indicada na mensagem.
+- Alterar à mão o valor total, o nº de parcelas ou o vencimento inicial desfaz a importação e volta ao cálculo manual.
+
 ## Registro parcial
 
 Abaixo da tabela principal, um seletor **"Considerar a partir da parcela"** monta uma segunda tabela somente com a parcela escolhida em diante (ex.: da 7ª à última), com o **total somado** dessas parcelas e botão para copiar esse valor.

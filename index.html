@@ -222,6 +222,18 @@
   .copy-ico:hover{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);}
   .copy-ico:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus);}
   .field.hiddenf{display:none;}
+  .imp{grid-column:1/-1;display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;
+    border:1px dashed var(--line-strong);border-radius:var(--radius-sm);padding:12px;}
+  .btn-imp{font-family:var(--font-sans);font-size:13.5px;font-weight:500;color:var(--accent);background:var(--surface);
+    border:1px solid var(--accent);border-radius:var(--radius-sm);padding:8px 14px;cursor:pointer;white-space:nowrap;}
+  .btn-imp:hover{background:var(--accent-soft);}
+  .btn-imp:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus);}
+  .imp-limpar{color:var(--muted);border-color:var(--line-strong);}
+  .btn-imp[hidden]{display:none;}
+  .imp-msg{flex:1 1 260px;min-width:0;font-size:12.5px;color:var(--muted);white-space:pre-line;overflow-wrap:anywhere;}
+  .imp-msg.ok{color:var(--accent-hover);}
+  .imp-msg.aviso{color:#8A5A00;}
+  .imp-msg.erro{color:#B3261E;}
   .form-footer{
     display:flex;
     padding:16px 22px;
@@ -421,7 +433,7 @@
   <div class="wrap">
     <p class="eyebrow">Financeiro · Emissor</p>
     <h1 class="title">Gerador de parcelas</h1>
-    <p class="lede">Informe o valor total, o número de parcelas e as datas iniciais. A relação fica pronta para copiar e colar no Excel ou no Nibo.</p>
+    <p class="lede">Informe o valor total, o número de parcelas e as datas iniciais, ou importe a planilha de parcelas. A relação fica pronta para copiar e colar no Excel ou no Nibo.</p>
 
     <div class="panel">
       <div class="form">
@@ -457,6 +469,12 @@
         </div>
         </div></div>
         <div class="sec"><div class="sec-h">Fatura / Duplicatas</div><div class="sec-g">
+        <div class="imp">
+          <input type="file" id="impArq" accept=".xlsx" hidden>
+          <button type="button" class="btn-imp" id="impBtn">Importar Excel</button>
+          <span class="imp-msg" id="impMsg" role="status"></span>
+          <button type="button" class="btn-imp imp-limpar" id="impLimpar" hidden>Remover importação</button>
+        </div>
         <div class="field">
           <label for="valor">Valor total</label>
           <input type="text" id="valor" class="money" inputmode="numeric" placeholder="R$ 0,00" autocomplete="off">
@@ -637,6 +655,7 @@
 
   let totalCents = 0;
   let currentRows = []; // {ref, val, comp, venc, desc}
+  let importadas = null; // [{cents, venc:"AAAA-MM-DD"}] da planilha; null = preenchimento manual
 
   const pad = n => String(n).padStart(2,'0');
 
@@ -758,10 +777,11 @@
     currentRows = [];
     let html = '';
     for(let i = 0; i < n; i++){
-      const cents = base + (i < rem ? 1 : 0);
+      // Importadas: valor e vencimento exatos da planilha, sem recalcular
+      const cents = importadas ? importadas[i].cents : base + (i < rem ? 1 : 0);
 
       const v = addMonthsDate(vy, vm, vd, i);
-      const vencStr = pad(v.d) + '/' + pad(v.m) + '/' + v.y;
+      const vencStr = importadas ? importadas[i].venc.split('-').reverse().join('/') : pad(v.d) + '/' + pad(v.m) + '/' + v.y;
 
       const nfPrefix = (nfSelect.value === 'sim' && nfNum.value.trim()) ? nfTipo.value + ' ' + nfNum.value.trim() + ' ' : '';
       const ref = nfPrefix + 'PARC. ' + (i+1) + '/' + n;
@@ -785,7 +805,7 @@
     copyBtn.disabled = false;
     pdfBtn.disabled = false;
 
-    if(rem > 0){
+    if(rem > 0 && !importadas){
       const qtd = rem === 1 ? 'a 1ª parcela' : ('as ' + rem + ' primeiras parcelas');
       note.textContent = 'Para fechar o total exato, 1 centavo foi somado em ' + qtd + '.';
       note.classList.add('show');
@@ -795,6 +815,194 @@
 
     populateFilter();
   }
+
+  // ----- Importação da planilha padrão de parcelas (.xlsx) -----
+  // O .xlsx é um zip de XMLs: lido aqui mesmo no navegador, sem biblioteca e sem enviar o arquivo a lugar nenhum.
+  async function abrirZip(buf){
+    const dv = new DataView(buf), bytes = new Uint8Array(buf), txt = new TextDecoder();
+    let fim = buf.byteLength - 22;
+    while(fim >= 0 && dv.getUint32(fim, true) !== 0x06054b50) fim--;
+    if(fim < 0) throw new Error('O arquivo não é um Excel .xlsx válido. Abra no Excel e salve como "Pasta de Trabalho do Excel (.xlsx)".');
+    const itens = new Map();
+    let p = dv.getUint32(fim + 16, true);
+    for(let k = dv.getUint16(fim + 10, true); k > 0; k--){
+      const nomeLen = dv.getUint16(p + 28, true);
+      const nome = txt.decode(bytes.subarray(p + 46, p + 46 + nomeLen)).replace(/\\/g,'/');
+      itens.set(nome, { metodo: dv.getUint16(p + 10, true), tam: dv.getUint32(p + 20, true), pos: dv.getUint32(p + 42, true) });
+      p += 46 + nomeLen + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+    }
+    return {
+      nomes: [...itens.keys()],
+      async xml(nome){
+        const it = itens.get(nome);
+        if(!it) return null;
+        const ini = it.pos + 30 + dv.getUint16(it.pos + 26, true) + dv.getUint16(it.pos + 28, true);
+        let dados = new Blob([bytes.subarray(ini, ini + it.tam)]).stream();
+        if(it.metodo === 8) dados = dados.pipeThrough(new DecompressionStream('deflate-raw'));
+        return new DOMParser().parseFromString(await new Response(dados).text(), 'application/xml');
+      }
+    };
+  }
+  const tags = (no, nome) => [...no.getElementsByTagNameNS('*', nome)];
+  const textoDe = no => tags(no, 't').filter(t => t.parentNode.localName !== 'rPh').map(t => t.textContent).join('');
+
+  // Devolve as abas como listas de { n: nº da linha, c: [valores por coluna] }
+  async function lerAbas(buf){
+    const zip = await abrirZip(buf);
+    const wb = await zip.xml('xl/workbook.xml');
+    if(!wb) throw new Error('O arquivo não é um Excel .xlsx válido.');
+    const pr = tags(wb, 'workbookPr')[0];
+    const base1904 = !!pr && /^(1|true)$/.test(pr.getAttribute('date1904') || '');
+    const ss = await zip.xml('xl/sharedStrings.xml');
+    const textos = ss ? tags(ss, 'si').map(textoDe) : [];
+    const abas = [];
+    for(const nome of zip.nomes.filter(x => /^xl\/worksheets\/[^\/]+\.xml$/.test(x)).sort()){
+      let nLinha = 0;
+      abas.push(tags(await zip.xml(nome), 'row').map(row => {
+        nLinha = +row.getAttribute('r') || nLinha + 1;
+        const c = [];
+        tags(row, 'c').forEach(cel => {
+          const letras = (cel.getAttribute('r') || '').replace(/\d/g,'');
+          const col = letras ? [...letras].reduce((s,l) => s * 26 + l.charCodeAt(0) - 64, 0) - 1 : c.length;
+          const tipo = cel.getAttribute('t') || 'n', v = tags(cel, 'v')[0];
+          if(tipo === 'inlineStr') c[col] = textoDe(cel).trim();
+          else if(!v || v.textContent === '') c[col] = '';
+          else if(tipo === 's') c[col] = (textos[+v.textContent] || '').trim();
+          else c[col] = tipo === 'n' ? Number(v.textContent) : v.textContent.trim();
+        });
+        return { n: nLinha, c };
+      }));
+    }
+    return { abas, base1904 };
+  }
+
+  // Número do Excel ou texto "1.234,56" / "R$ 1.234,56" -> centavos (NaN se inválido)
+  function paraCents(v){
+    if(typeof v === 'number') return Math.round(v * 100);
+    let t = String(v).replace(/R\$|\s/g,'');
+    if(t.includes(',') || /^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g,'').replace(',','.');
+    return /^\d+(\.\d{1,2})?$/.test(t) ? Math.round(Number(t) * 100) : NaN;
+  }
+  // Data do Excel (nº de série) ou texto DD/MM/AAAA -> "AAAA-MM-DD" ('' se inválida)
+  function paraISO(v, base1904){
+    let y, m, d;
+    if(typeof v === 'number'){
+      const dt = new Date(Date.UTC(1899, 11, 30) + (Math.floor(v) + (base1904 ? 1462 : 0)) * 864e5);
+      [y, m, d] = [dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate()];
+    } else {
+      const br = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(v), iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
+      if(br) [d, m, y] = br.slice(1).map(Number);
+      else if(iso) [y, m, d] = iso.slice(1).map(Number);
+      else return '';
+    }
+    if(!(y >= 2000 && y <= 2199) || m < 1 || m > 12 || d < 1 || d > new Date(y, m, 0).getDate()) return '';
+    return y + '-' + pad(m) + '-' + pad(d);
+  }
+
+  const semAcento = s => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toLowerCase();
+
+  async function lerParcelas(buf){
+    const { abas, base1904 } = await lerAbas(buf);
+    let linhas, col;
+    for(const aba of abas){
+      const h = aba.findIndex(l => {
+        const t = Array.from(l.c, semAcento);
+        col = { parc: t.indexOf('parcela'), venc: t.indexOf('vencimento'), valor: t.indexOf('valor original'), comp: t.indexOf('competencia') };
+        return col.parc >= 0 && col.venc >= 0 && col.valor >= 0;
+      });
+      if(h >= 0){ linhas = aba.slice(h + 1); break; }
+    }
+    if(!linhas) throw new Error('Planilha fora do padrão: não encontrei as colunas "Parcela", "Vencimento" e "Valor Original".');
+
+    const vazio = x => x === undefined || x === '';
+    linhas = linhas.filter(l => ![l.c[col.parc], l.c[col.venc], l.c[col.valor]].every(vazio));
+
+    // A última linha, sem vencimento, é o totalizador da planilha: serve só para conferência
+    let total = null;
+    const ult = linhas[linhas.length - 1];
+    if(linhas.length > 1 && vazio(ult.c[col.venc])){ total = ult; linhas.pop(); }
+    if(!linhas.length) throw new Error('A planilha não tem nenhuma parcela preenchida.');
+
+    const erros = [];
+    const itens = linhas.map(l => {
+      const it = { num: Number(l.c[col.parc] || NaN), cents: paraCents(vazio(l.c[col.valor]) ? '' : l.c[col.valor]), venc: vazio(l.c[col.venc]) ? '' : paraISO(l.c[col.venc], base1904) };
+      const compCel = col.comp >= 0 ? l.c[col.comp] : '';
+      it.comp = vazio(compCel) ? '' : paraISO(compCel, base1904);
+      if(!it.venc) erros.push('linha ' + l.n + ': vencimento vazio ou inválido');
+      if(!(it.cents > 0)) erros.push('linha ' + l.n + ': valor original vazio ou inválido');
+      if(!vazio(compCel) && !it.comp) erros.push('linha ' + l.n + ': competência inválida');
+      return it;
+    });
+    if(erros.length) throw new Error('Corrija a planilha e importe de novo:\n' + erros.slice(0,5).join('\n') + (erros.length > 5 ? '\n… e mais ' + (erros.length - 5) : ''));
+
+    const avisos = [];
+    if(itens.every(it => it.num > 0)) itens.sort((a,b) => a.num - b.num);
+    if(itens.some((it,i) => it.num !== i + 1)) avisos.push('A numeração da coluna Parcela não vai de 1 a ' + itens.length + '; as parcelas foram renumeradas em sequência.');
+    const soma = itens.reduce((s,it) => s + it.cents, 0);
+    if(total){
+      const t = vazio(total.c[col.valor]) ? NaN : paraCents(total.c[col.valor]);
+      if(t !== soma) avisos.push('Confira: a última linha da planilha, sem vencimento, foi tratada como total, mas ' + (isNaN(t) ? 'não traz um valor válido' : 'indica ' + brl(t)) + ' e a soma das parcelas é ' + brl(soma) + '.');
+    }
+    const comps = [...new Set(itens.map(it => it.comp).filter(Boolean))];
+    if(comps.length > 1) avisos.push('Há mais de uma competência na planilha; foi usada ' + comps[0].split('-').reverse().join('/') + ' em todas as parcelas.');
+    return { itens, soma, comp: comps[0] || '', avisos };
+  }
+
+  const impArq = el('impArq'), impMsg = el('impMsg'), impLimpar = el('impLimpar');
+  const IMP_DICA = 'Preencha os campos abaixo ou importe a planilha padrão (.xlsx) com as colunas Parcela, Vencimento, Valor Original e Competência.';
+  function impStatus(msg, tipo){
+    impMsg.textContent = msg;
+    impMsg.className = 'imp-msg' + (tipo ? ' ' + tipo : '');
+    impLimpar.hidden = !importadas;
+  }
+  impStatus(IMP_DICA);
+
+  el('impBtn').addEventListener('click', () => impArq.click());
+  impArq.addEventListener('change', async () => {
+    const arq = impArq.files[0];
+    if(!arq) return;
+    let r;
+    try{
+      if(typeof DecompressionStream === 'undefined') throw new Error('Este navegador não lê Excel. Atualize o navegador ou use o Chrome ou o Edge.');
+      r = await lerParcelas(await arq.arrayBuffer());
+    }catch(e){
+      // Erros nossos são Error puro; os demais (RangeError, TypeError…) vêm de arquivo corrompido
+      impStatus('Nada foi importado de ' + arq.name + '. ' + (e.constructor === Error ? e.message : 'Não foi possível ler o arquivo; ele pode estar corrompido.'), 'erro');
+      return;
+    }finally{
+      impArq.value = '';   // permite importar de novo o mesmo arquivo corrigido
+    }
+    importadas = r.itens;
+    totalCents = r.soma;
+    valorInput.value = brl(totalCents);
+    parcelasInput.value = r.itens.length;
+    vencInput.value = r.itens[0].venc;
+    if(r.comp){
+      compInput.value = r.comp;
+      const [y, m] = r.comp.split('-').map(Number);
+      compInput.dataset.ym = y + '-' + m;   // mantém o dia que veio na planilha
+      compInput.dispatchEvent(new Event('input'));
+    } else {
+      r.avisos.push(compInput.value ? 'A planilha não traz competência; foi mantida a do formulário.' : 'A planilha não traz competência: informe abaixo e clique em Gerar.');
+    }
+    render();
+    const n = r.itens.length;
+    impStatus([arq.name + ': ' + n + (n === 1 ? ' parcela importada' : ' parcelas importadas') + ', total ' + brl(totalCents) + '.'].concat(r.avisos).join('\n'), r.avisos.length ? 'aviso' : 'ok');
+  });
+  impLimpar.addEventListener('click', () => {
+    importadas = null;
+    totalCents = 0;
+    valorInput.value = parcelasInput.value = vencInput.value = '';
+    render();
+    impStatus(IMP_DICA);
+  });
+  gerarBtn.addEventListener('click', () => { if(!importadas) impStatus(IMP_DICA); });
+  // Alterar valor, nº de parcelas ou vencimento inicial à mão volta ao cálculo manual
+  [valorInput, parcelasInput, vencInput].forEach(c => c.addEventListener('input', () => {
+    if(!importadas) return;
+    importadas = null;
+    impStatus('Campo alterado à mão: a importação foi desfeita. Clique em Gerar para recalcular com parcelas iguais e mensais.', 'aviso');
+  }));
 
   function cell(cls, value){
     return '<td class="' + cls + ' copyable" data-copy="' + escapeAttr(value) + '">' + escapeHtml(value) + '</td>';
@@ -984,13 +1192,14 @@
   }
   function nfCorpoHTML(){
     const n = currentRows.length, base = Math.floor(totalCents / n), rem = totalCents - base * n;
+    const iguais = currentRows.every((r,i) => r.cents === base + (i < rem ? 1 : 0));   // planilha importada pode ter valores diferentes
     let h = '<div class="nf-sec">Destinatário / Fornecedor</div>'
       + '<table class="nf"><tr>' + box('Nome / Razão social', fornecedor.value.trim(), '60%') + box('CNPJ / CPF', cnpjForn.value.trim(), '25%') + box('Data da emissão', hojeStr()) + '</tr></table>'
       + '<table class="nf"><tr>' + box('Período de referência (fatura mensal)', periodoStr().replace('Periodo: ',''), '60%') + box('Competência', currentRows[0].comp, '25%') + box('1º vencimento', currentRows[0].venc) + '</tr></table>'
       + '<div class="nf-sec">Descrição</div>'
       + '<table class="nf"><tr><td><small>Descrição da ficha</small><div class="nf-obs">' + (escapeHtml(obs.value.trim()) || '—') + '</div></td></tr></table>';
     return h + '<div class="nf-sec">Cálculo do parcelamento</div>'
-      + '<table class="nf"><tr>' + box('Quantidade de parcelas', n) + box('Valor base da parcela', centsToBR(base)) + box('Ajuste de centavos', rem ? '+0,01 em ' + rem + ' parc.' : '0,00')
+      + '<table class="nf"><tr>' + box('Quantidade de parcelas', n) + box('Valor base da parcela', iguais ? centsToBR(base) : 'VARIÁVEL') + box('Ajuste de centavos', !iguais ? '' : rem ? '+0,01 em ' + rem + ' parc.' : '0,00')
       + box('1º vencimento', currentRows[0].venc) + box('Último vencimento', currentRows[n-1].venc) + '<td class="nf-tot" style="width:22%"><small>Valor total do parcelamento</small><b>' + brl(totalCents) + '</b></td></tr></table>';
   }
   const ITENS_HEAD = '<tr><th style="width:7%">Parc.</th><th style="width:21%">Referência</th><th>Descrição</th><th style="width:12%">Competência</th><th style="width:12%">Vencimento</th><th class="val" style="width:14%">Valor (R$)</th></tr>';
